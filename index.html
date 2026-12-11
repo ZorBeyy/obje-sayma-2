@@ -36,8 +36,9 @@ small{color:var(--mut)}
   <label>Beklenen adet<input type="number" id="exp" value="20" min="0" style="width:90px"></label>
   <label>Eşik (0 = otomatik Otsu)<input type="number" id="thr" value="0" min="0" max="255" style="width:90px"></label>
   <label>Min. alan (piksel)<input type="number" id="minA" value="30" min="1" style="width:90px"></label>
-  <label>Gemini API anahtarı<input type="password" id="key" placeholder="çalışma anında gir" autocomplete="off"></label>
-  <label>Model<input id="model" value="gemini-2.5-flash" style="width:150px"></label>
+  <label>Gemini API anahtarı<input type="password" id="key" placeholder="çalışma anında gir" autocomplete="off">
+    <span><input type="checkbox" id="rem" style="padding:0"> <small>Bu tarayıcıda hatırla (ortak bilgisayarda işaretleme)</small></span></label>
+  <label>Model<input id="model" value="gemini-3.5-flash-lite" style="width:150px"></label>
   <button id="run">Analiz et</button>
 </div>
 
@@ -63,6 +64,9 @@ small{color:var(--mut)}
   <div class="wrap"><table id="tbl"><thead><tr><th>No</th><th>Fotoğraf</th><th>Beklenen</th><th>Yerel</th><th>Gemini</th><th>Karar</th><th>Doğru mu?</th></tr></thead><tbody></tbody></table></div>
   <p id="acc"></p>
   <button class="sec" id="copy">Tabloyu kopyala (TSV)</button>
+  <button class="sec" id="del">Son satırı sil</button>
+  <button class="sec" id="clr">Tabloyu temizle</button>
+  <p><small>Tablo bu tarayıcıda kayıtlı kalır, sayfayı yenilesen de silinmez.</small></p>
 </div>
 </main>
 
@@ -70,6 +74,9 @@ small{color:var(--mut)}
 const $=id=>document.getElementById(id);
 let img=null,last=null,fname='';
 const MAXW=900;
+try{const k=localStorage.getItem('obje_key');if(k){$('key').value=k;$('rem').checked=true}}catch(e){}
+$('rem').onchange=()=>{try{if($('rem').checked&&$('key').value.trim())localStorage.setItem('obje_key',$('key').value.trim());else localStorage.removeItem('obje_key')}catch(e){}};
+$('key').oninput=()=>{try{if($('rem').checked)localStorage.setItem('obje_key',$('key').value.trim())}catch(e){}};
 
 $('file').onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
@@ -175,18 +182,33 @@ $('run').onclick=async()=>{
   $('add').disabled=false;$('run').disabled=false;
 };
 
-const rows=[];
+let rows=[];
+try{rows=JSON.parse(localStorage.getItem('obje_rows')||'[]')}catch(e){rows=[]}
+function save(){try{localStorage.setItem('obje_rows',JSON.stringify(rows))}catch(e){}}
+function esc(v){return String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+function draw(){
+  const tb=$('tbl').tBodies[0]; tb.innerHTML='';
+  rows.forEach((r,i)=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=[i+1,r.name,r.exp,r.loc,r.gem,r.dec,r.ok?'Evet':'Hayır'].map(v=>'<td>'+esc(v)+'</td>').join('');
+    tb.appendChild(tr);
+  });
+  const c=rows.filter(r=>r.ok).length;
+  $('acc').textContent=rows.length?('Doğruluk: '+c+' / '+rows.length+' = %'+(100*c/rows.length).toFixed(0)):'';
+}
+draw();
 $('add').onclick=()=>{
   if(!last) return;
-  const n=rows.length+1;
-  const ok=confirm('Sistemin kararı (' +last.dec+') gerçekte doğru mu?\nTamam = Doğru, İptal = Yanlış');
-  rows.push({...last,ok});
-  const tr=document.createElement('tr');
-  tr.innerHTML=[n,last.name,last.exp,last.loc,last.gem,last.dec,ok?'Evet':'Hayır'].map(v=>'<td>'+String(v).replace(/</g,'&lt;')+'</td>').join('');
-  $('tbl').tBodies[0].appendChild(tr);
-  const c=rows.filter(r=>r.ok).length;
-  $('acc').textContent='Doğruluk: '+c+' / '+rows.length+' = %'+(100*c/rows.length).toFixed(0);
+  const ok=confirm('Sistemin kararı ('+last.dec+') gerçekte doğru mu?\nTamam = Doğru, İptal = Yanlış');
+  rows.push({...last,ok}); save(); draw();
   $('add').disabled=true;
+};
+$('del').onclick=()=>{
+  if(!rows.length) return;
+  if(confirm('Son eklenen satır silinsin mi?')){rows.pop();save();draw()}
+};
+$('clr').onclick=()=>{
+  if(confirm('Tüm tablo silinsin mi?')){rows=[];save();draw()}
 };
 $('copy').onclick=()=>{
   const t=['No\tFotoğraf\tBeklenen\tYerel\tGemini\tKarar\tDoğru mu?',...rows.map((r,i)=>[i+1,r.name,r.exp,r.loc,r.gem,r.dec,r.ok?'Evet':'Hayır'].join('\t'))].join('\n');
