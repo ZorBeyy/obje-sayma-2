@@ -36,6 +36,8 @@ small{color:var(--mut)}
   <label>Beklenen adet<input type="number" id="exp" value="20" min="0" style="width:90px"></label>
   <label>Eşik (0 = otomatik Otsu)<input type="number" id="thr" value="0" min="0" max="255" style="width:90px"></label>
   <label>Min. alan (piksel)<input type="number" id="minA" value="30" min="1" style="width:90px"></label>
+  <label>Ayırma yöntemi<select id="mode" style="padding:7px 9px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx)"><option value="renk">Renk (doygunluk)</option><option value="parlak">Parlaklık (Otsu)</option></select></label>
+  <label>Birleşik parçalar<span><input type="checkbox" id="split" checked style="padding:0"> <small>alana göre ayır</small></span></label>
   <label>Gemini API anahtarı<input type="password" id="key" placeholder="çalışma anında gir" autocomplete="off">
     <span><input type="checkbox" id="rem" style="padding:0"> <small>Bu tarayıcıda hatırla (ortak bilgisayarda işaretleme)</small></span></label>
   <label>Model<input id="model" value="gemini-3.5-flash-lite" style="width:150px"></label>
@@ -56,7 +58,9 @@ small{color:var(--mut)}
     <div>Fark (yerel − beklenen)<div class="big" id="diff">-</div></div>
   </div>
   <p id="info"><small>Güven: iki yöntem aynı sayıyı verirse yüksek, farklıysa düşük.</small></p>
-  <button class="sec" id="add" disabled>Test tablosuna ekle</button>
+  <div class="row"><b>Sistemin kararı gerçekte doğru mu?</b>
+    <button class="sec" id="addOk" disabled>✔ Doğru, tabloya ekle</button>
+    <button class="sec" id="addNo" disabled>✘ Yanlış, tabloya ekle</button></div>
 </div>
 
 <div class="card">
@@ -132,20 +136,31 @@ function localCount(){
   const c=document.createElement('canvas'); c.width=w;c.height=h;
   const x=c.getContext('2d'); x.drawImage(img,0,0,w,h);
   const d=x.getImageData(0,0,w,h).data;
-  const g=new Uint8Array(w*h);
-  for(let i=0;i<w*h;i++) g[i]=0.299*d[4*i]+0.587*d[4*i+1]+0.114*d[4*i+2];
+  const g=new Uint8Array(w*h), renk=$('mode').value==='renk';
+  for(let i=0;i<w*h;i++){
+    const R=d[4*i],G=d[4*i+1],B=d[4*i+2];
+    g[i]=renk?(Math.max(R,G,B)-Math.min(R,G,B)):(0.299*R+0.587*G+0.114*B);
+  }
   let t=+$('thr').value||otsu(g);
+  if(renk&&!+$('thr').value) t=Math.max(t,20);
   let bin=new Uint8Array(w*h),fg=0;
-  for(let i=0;i<w*h;i++){bin[i]=g[i]<t?1:0;fg+=bin[i]}
-  if(fg>w*h/2){for(let i=0;i<w*h;i++) bin[i]^=1}   // arka plan koyuysa ters çevir
+  for(let i=0;i<w*h;i++){bin[i]=renk?(g[i]>t?1:0):(g[i]<t?1:0);fg+=bin[i]}
+  if(!renk&&fg>w*h/2){for(let i=0;i<w*h;i++) bin[i]^=1}   // parlaklık modunda arka plan koyuysa ters çevir
   const r=countBlobs(bin,w,h,+$('minA').value||1);
+  const mult=r.boxes.map(()=>1); let n=r.n, merged=0;
+  if($('split').checked&&r.boxes.length>1){
+    const ar=r.boxes.map(b=>b[4]).sort((a,b)=>a-b), med=ar[Math.floor(ar.length/2)];
+    const unit=ar.find(a=>a>=0.4*med);
+    n=0;
+    r.boxes.forEach((b,i)=>{const m=Math.max(1,Math.round(b[4]/unit));mult[i]=m;n+=m;if(m>1)merged+=m-1});
+  }
   const o=$('out'); o.width=w;o.height=h;
   const ox=o.getContext('2d'), id=ox.createImageData(w,h);
   for(let i=0;i<w*h;i++){const v=bin[i]?30:240;id.data.set([v,v,v,255],4*i)}
   ox.putImageData(id,0,0);
   ox.strokeStyle='#e53935';ox.lineWidth=2;ox.fillStyle='#e53935';ox.font='14px sans-serif';
-  r.boxes.forEach((b,i)=>{ox.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1]);ox.fillText(i+1,b[0],Math.max(12,b[1]-2))});
-  return {n:r.n,t,b64:c.toDataURL('image/jpeg',0.85).split(',')[1]};
+  r.boxes.forEach((b,i)=>{ox.strokeRect(b[0],b[1],b[2]-b[0],b[3]-b[1]);ox.fillText((i+1)+(mult[i]>1?' (x'+mult[i]+')':''),b[0],Math.max(12,b[1]-2))});
+  return {n,merged,t,b64:c.toDataURL('image/jpeg',0.85).split(',')[1]};
 }
 
 async function gemini(b64){
@@ -166,20 +181,20 @@ async function gemini(b64){
 }
 
 $('run').onclick=async()=>{
-  if(!img||!img.complete){alert('Önce bir fotoğraf yükle.');return}
+  if(!img||!img.complete){$('info').innerHTML='<small>Önce bir fotoğraf yükle.</small>';return}
   $('run').disabled=true;$('gem').textContent='...';
   const L=localCount(), exp=+$('exp').value;
   const diff=L.n-exp, dec=diff===0?'OK':'NOK';
   $('loc').textContent=L.n; $('diff').textContent=(diff>0?'+':'')+diff;
   $('dec').textContent=dec; $('dec').className='big '+dec;
   const G=await gemini(L.b64);
-  let info='Otomatik eşik: '+L.t+'. ';
+  let info='Eşik: '+L.t+'. '+(L.merged?('Birleşik görünen '+L.merged+' parça alana göre ayrıldı. '):'');
   if(G.err){$('gem').textContent='-';info+='Gemini hatası: '+G.err}
   else{$('gem').textContent=G.n;
     info+=G.n===L.n?'Güven yüksek: iki yöntem aynı sayıyı verdi.':'Güven düşük: yerel ('+L.n+') ve Gemini ('+G.n+') farklı.'}
   $('info').innerHTML='<small>'+info+'</small>';
   last={name:fname,exp,loc:L.n,gem:G.err?'-':G.n,dec};
-  $('add').disabled=false;$('run').disabled=false;
+  $('addOk').disabled=false;$('addNo').disabled=false;$('run').disabled=false;
 };
 
 let rows=[];
@@ -197,22 +212,22 @@ function draw(){
   $('acc').textContent=rows.length?('Doğruluk: '+c+' / '+rows.length+' = %'+(100*c/rows.length).toFixed(0)):'';
 }
 draw();
-$('add').onclick=()=>{
+function addRow(ok){
   if(!last) return;
-  const ok=confirm('Sistemin kararı ('+last.dec+') gerçekte doğru mu?\nTamam = Doğru, İptal = Yanlış');
   rows.push({...last,ok}); save(); draw();
-  $('add').disabled=true;
-};
-$('del').onclick=()=>{
-  if(!rows.length) return;
-  if(confirm('Son eklenen satır silinsin mi?')){rows.pop();save();draw()}
-};
+  $('addOk').disabled=true;$('addNo').disabled=true;
+}
+$('addOk').onclick=()=>addRow(true);
+$('addNo').onclick=()=>addRow(false);
+$('del').onclick=()=>{if(rows.length){rows.pop();save();draw()}};
+let clrArm=false;
 $('clr').onclick=()=>{
-  if(confirm('Tüm tablo silinsin mi?')){rows=[];save();draw()}
+  if(!clrArm){clrArm=true;$('clr').textContent='Emin misin? Tekrar bas';setTimeout(()=>{clrArm=false;$('clr').textContent='Tabloyu temizle'},4000);return}
+  rows=[];save();draw();clrArm=false;$('clr').textContent='Tabloyu temizle';
 };
 $('copy').onclick=()=>{
   const t=['No\tFotoğraf\tBeklenen\tYerel\tGemini\tKarar\tDoğru mu?',...rows.map((r,i)=>[i+1,r.name,r.exp,r.loc,r.gem,r.dec,r.ok?'Evet':'Hayır'].join('\t'))].join('\n');
-  navigator.clipboard.writeText(t).then(()=>alert('Kopyalandı'));
+  navigator.clipboard.writeText(t).then(()=>{$('copy').textContent='Kopyalandı ✔';setTimeout(()=>$('copy').textContent='Tabloyu kopyala (TSV)',2000)},()=>{$('copy').textContent='Kopyalanamadı'});
 };
 </script>
 </body>
